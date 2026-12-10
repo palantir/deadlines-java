@@ -26,13 +26,13 @@ com.palantir.tracing:tracing:6.43.0 (1 constraints: 3f055c3b)
 
 com.palantir.tracing:tracing-api:6.43.0 (1 constraints: d50c2c16)
 
-com.palantir.tritium:tritium-api:0.145.0 (2 constraints: 951f87f4)
+com.palantir.tritium:tritium-api:0.146.0 (2 constraints: 971fbcf4)
 
-com.palantir.tritium:tritium-core:0.145.0 (1 constraints: 7210b6b2)
+com.palantir.tritium:tritium-core:0.146.0 (1 constraints: 7310b9b2)
 
-com.palantir.tritium:tritium-metrics:0.145.0 (1 constraints: 6c05a740)
+com.palantir.tritium:tritium-metrics:0.146.0 (1 constraints: 6d05aa40)
 
-com.palantir.tritium:tritium-registry:0.145.0 (2 constraints: 7118f0b7)
+com.palantir.tritium:tritium-registry:0.146.0 (2 constraints: 731826b8)
 
 io.dropwizard.metrics:metrics-core:4.2.40 (3 constraints: 40269d76)
 
