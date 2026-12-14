@@ -110,34 +110,36 @@ public final class CallContext {
     }
 
     /**
-     * Encodes the values stored in this context for each of {@code keys} onto an outbound request using {@code writer}.
-     * Keys not present in this context (or whose encoder returns {@code null}) are skipped.
+     * Encodes values from this context onto an outbound request using each of {@code propagators}.
+     * Propagators whose keys are not present in this context (or whose encoder returns {@code null}) write nothing.
      */
-    public <R> void encodeToRequest(Iterable<? extends WireKey<?>> keys, R request, HeaderWriter<? super R> writer) {
-        Preconditions.checkNotNull(keys, "keys");
+    public <R> void encodeToRequest(
+            Iterable<? extends HeaderPropagator> propagators, R request, HeaderWriter<? super R> writer) {
+        Preconditions.checkNotNull(propagators, "propagators");
         Preconditions.checkNotNull(request, "request");
         Preconditions.checkNotNull(writer, "writer");
         if (entries.length == 0) {
             return;
         }
-        for (WireKey<?> key : keys) {
-            key.encode(this, request, writer);
+        for (HeaderPropagator propagator : propagators) {
+            Preconditions.checkNotNull(propagator, "propagator");
+            propagator.encode(this, request, writer);
         }
     }
 
     /**
-     * Returns a context derived from this one with any values decoded from {@code request} for each of {@code keys}
-     * using {@code reader}. Keys whose header is absent or whose decoder returns {@code null} leave this context's
-     * existing value for that key unchanged.
+     * Returns a context derived from this one with any values decoded from {@code request} by each of
+     * {@code propagators}.
      */
     public <R> CallContext decodeFromRequest(
-            Iterable<? extends WireKey<?>> keys, R request, HeaderReader<? super R> reader) {
-        Preconditions.checkNotNull(keys, "keys");
+            Iterable<? extends HeaderPropagator> propagators, R request, HeaderReader<? super R> reader) {
+        Preconditions.checkNotNull(propagators, "propagators");
         Preconditions.checkNotNull(request, "request");
         Preconditions.checkNotNull(reader, "reader");
         CallContext updated = this;
-        for (WireKey<?> key : keys) {
-            updated = key.decode(updated, request, reader);
+        for (HeaderPropagator propagator : propagators) {
+            Preconditions.checkNotNull(propagator, "propagator");
+            updated = propagator.decode(updated, request, reader);
         }
         return updated;
     }
@@ -215,10 +217,10 @@ public final class CallContext {
     /**
      * Identifies a value in a {@link CallContext}. Keys have identity semantics: two keys created with the same name
      * are different keys. Keep a key private to the code that owns its values, and expose typed methods that read and
-     * write those values instead (or expose a {@link WireKey} only so callers can opt into wire propagation).
+     * write those values (plus a {@link HeaderPropagator} if the value should be opt-in propagated over HTTP).
      */
     @SuppressWarnings("UnusedTypeParameter") // T ties the key to the type of its values in get and with
-    public static sealed class Key<T> permits WireKey {
+    public static final class Key<T> {
 
         @Safe
         private final String name;
@@ -240,12 +242,50 @@ public final class CallContext {
     }
 
     /**
-     * A {@link Key} whose values can be propagated across RPC boundaries in a single HTTP header.
+     * Propagates one or more {@link CallContext} values across HTTP boundaries without exposing the underlying
+     * {@link Key}s to callers.
      * <p>
-     * Wire propagation is opt-in per client and per server: RPC clients and servers receive the {@link WireKey}s they
-     * should propagate and call {@link CallContext#encodeToRequest} and {@link CallContext#decodeFromRequest}.
+     * Keeping {@link Key} private to the owning library while exposing a {@link HeaderPropagator} lets RPC clients and
+     * servers opt into wire propagation without granting callers direct {@link CallContext#with}/{@link
+     * CallContext#without} access.
      */
-    public static final class WireKey<T> extends Key<T> {
+    public interface HeaderPropagator {
+
+        /** Safe debugging name for this propagator, used in logs and {@link #toString()}. */
+        @Safe
+        String name();
+
+        /** Encodes any relevant values from {@code context} onto {@code request} using {@code writer}. */
+        <R> void encode(CallContext context, R request, HeaderWriter<? super R> writer);
+
+        /**
+         * Reads any relevant headers from {@code request} using {@code reader} and returns {@code context} updated with
+         * the decoded values.
+         */
+        <R> CallContext decode(CallContext context, R request, HeaderReader<? super R> reader);
+
+        /**
+         * Creates a {@link HeaderPropagator} that propagates {@code key} in a single HTTP header.
+         *
+         * @param key private key identifying the value in {@link CallContext}
+         * @param headerName HTTP header name used on the wire
+         * @param encoder converts a value to its header representation, or returns {@code null} to omit the header
+         * @param decoder parses a header value, or returns {@code null} if the value is invalid or unrecognized
+         */
+        static <T> HeaderPropagator forHeader(
+                Key<T> key, @Safe String headerName, HeaderEncoder<T> encoder, HeaderDecoder<T> decoder) {
+            Preconditions.checkNotNull(key, "key");
+            Preconditions.checkNotNull(headerName, "headerName");
+            Preconditions.checkArgument(!headerName.isBlank(), "headerName must not be blank");
+            Preconditions.checkNotNull(encoder, "encoder");
+            Preconditions.checkNotNull(decoder, "decoder");
+            return new SingleHeaderPropagator<>(key, headerName, encoder, decoder);
+        }
+    }
+
+    private static final class SingleHeaderPropagator<T> implements HeaderPropagator {
+
+        private final Key<T> key;
 
         @Safe
         private final String headerName;
@@ -253,44 +293,26 @@ public final class CallContext {
         private final HeaderEncoder<T> encoder;
         private final HeaderDecoder<T> decoder;
 
-        private WireKey(
-                @Safe String name, @Safe String headerName, HeaderEncoder<T> encoder, HeaderDecoder<T> decoder) {
-            super(name);
+        private SingleHeaderPropagator(
+                Key<T> key, @Safe String headerName, HeaderEncoder<T> encoder, HeaderDecoder<T> decoder) {
+            this.key = key;
             this.headerName = headerName;
             this.encoder = encoder;
             this.decoder = decoder;
         }
 
-        /**
-         * Creates a {@link WireKey} backed by {@code headerName}.
-         *
-         * @param name safe debugging name, used in {@link CallContext#toString()}
-         * @param headerName HTTP header name used on the wire
-         * @param encoder converts a value to its header representation, or returns {@code null} to omit the header
-         * @param decoder parses a header value, or returns {@code null} if the value is invalid or unrecognized
-         */
-        public static <T> WireKey<T> create(
-                @Safe String name, @Safe String headerName, HeaderEncoder<T> encoder, HeaderDecoder<T> decoder) {
-            Preconditions.checkNotNull(name, "name");
-            Preconditions.checkNotNull(headerName, "headerName");
-            Preconditions.checkArgument(!headerName.isBlank(), "headerName must not be blank");
-            Preconditions.checkNotNull(encoder, "encoder");
-            Preconditions.checkNotNull(decoder, "decoder");
-            return new WireKey<>(name, headerName, encoder, decoder);
-        }
-
-        /** Returns the HTTP header name used to propagate values for this key. */
+        @Override
         @Safe
-        public String headerName() {
-            return headerName;
+        public String name() {
+            return key.toString();
         }
 
-        /** Encodes this key's value from {@code context} onto {@code request}, if present and non-null when encoded. */
+        @Override
         public <R> void encode(CallContext context, R request, HeaderWriter<? super R> writer) {
             Preconditions.checkNotNull(context, "context");
             Preconditions.checkNotNull(request, "request");
             Preconditions.checkNotNull(writer, "writer");
-            T value = context.get(this);
+            T value = context.get(key);
             if (value == null) {
                 return;
             }
@@ -300,10 +322,7 @@ public final class CallContext {
             }
         }
 
-        /**
-         * Reads this key's header from {@code request} and returns {@code context} updated with the decoded value, or
-         * {@code context} unchanged if the header is absent or {@code decoder} returns {@code null}.
-         */
+        @Override
         public <R> CallContext decode(CallContext context, R request, HeaderReader<? super R> reader) {
             Preconditions.checkNotNull(context, "context");
             Preconditions.checkNotNull(request, "request");
@@ -313,7 +332,13 @@ public final class CallContext {
                 return context;
             }
             T parsed = decoder.decode(raw);
-            return parsed == null ? context : context.with(this, parsed);
+            return parsed == null ? context : context.with(key, parsed);
+        }
+
+        @Override
+        @Safe
+        public String toString() {
+            return "HeaderPropagator{name=" + key + ", headerName=" + headerName + '}';
         }
     }
 

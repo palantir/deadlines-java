@@ -321,31 +321,34 @@ class CallContextTest {
     }
 
     @Test
-    void wire_key_encodes_and_decodes_round_trip() {
-        CallContext.WireKey<String> priority =
-                CallContext.WireKey.create("priority", "X-Request-Priority", value -> value, raw -> raw);
-        CallContext.WireKey<String> attribution =
-                CallContext.WireKey.create("attribution", "X-Attribution-Key", value -> value, raw -> raw);
+    void header_propagator_encodes_and_decodes_round_trip() {
+        CallContext.Key<String> priorityKey = CallContext.Key.create("priority");
+        CallContext.Key<String> attributionKey = CallContext.Key.create("attribution");
+        CallContext.HeaderPropagator priority =
+                CallContext.HeaderPropagator.forHeader(priorityKey, "X-Request-Priority", value -> value, raw -> raw);
+        CallContext.HeaderPropagator attribution =
+                CallContext.HeaderPropagator.forHeader(attributionKey, "X-Attribution-Key", value -> value, raw -> raw);
 
-        CallContext outbound = CallContext.empty().with(priority, "high").with(attribution, "secret-cost-center");
+        CallContext outbound = CallContext.empty().with(priorityKey, "high").with(attributionKey, "secret-cost-center");
 
         Map<String, String> wireHeaders = new HashMap<>();
         outbound.encodeToRequest(List.of(priority), wireHeaders, Map::put);
 
         assertThat(wireHeaders)
-                .as("only opted-in wire keys are written to outbound headers")
+                .as("only opted-in propagators are written to outbound headers")
                 .containsExactly(Map.entry("X-Request-Priority", "high"));
 
         CallContext inbound =
                 CallContext.empty().decodeFromRequest(List.of(priority, attribution), wireHeaders, Map::get);
-        assertThat(inbound.get(priority)).isEqualTo("high");
-        assertThat(inbound.get(attribution)).isNull();
+        assertThat(inbound.get(priorityKey)).isEqualTo("high");
+        assertThat(inbound.get(attributionKey)).isNull();
     }
 
     @Test
-    void wire_key_skips_null_encoded_and_unparseable_decoded_values() {
-        CallContext.WireKey<Integer> level = CallContext.WireKey.create(
-                "level", "X-Level", value -> value > 0 ? Integer.toString(value) : null, raw -> {
+    void header_propagator_skips_null_encoded_and_unparseable_decoded_values() {
+        CallContext.Key<Integer> levelKey = CallContext.Key.create("level");
+        CallContext.HeaderPropagator level = CallContext.HeaderPropagator.forHeader(
+                levelKey, "X-Level", value -> value > 0 ? Integer.toString(value) : null, raw -> {
                     try {
                         return Integer.parseInt(raw);
                     } catch (NumberFormatException e) {
@@ -354,12 +357,12 @@ class CallContextTest {
                 });
 
         Map<String, String> headers = new HashMap<>();
-        CallContext.empty().with(level, 0).encodeToRequest(List.of(level), headers, Map::put);
+        CallContext.empty().with(levelKey, 0).encodeToRequest(List.of(level), headers, Map::put);
         assertThat(headers).as("encoder returning null omits the header").isEmpty();
 
-        CallContext existing = CallContext.empty().with(level, 5);
+        CallContext existing = CallContext.empty().with(levelKey, 5);
         CallContext decoded = existing.decodeFromRequest(List.of(level), Map.of("X-Level", "not-a-number"), Map::get);
-        assertThat(decoded.get(level))
+        assertThat(decoded.get(levelKey))
                 .as("unparseable header leaves existing value unchanged")
                 .isEqualTo(5);
     }
