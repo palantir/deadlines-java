@@ -25,8 +25,7 @@ import java.util.concurrent.ExecutorService;
 import javax.annotation.Nullable;
 
 /**
- * An immutable set of request-scoped values (each stored under a key) that are bound to threads. Values are read
- * and written only through the typed methods of this library (e.g. see {@code Deadlines}).
+ * An immutable set of request-scoped values (each stored under a {@link Key}) that are bound to threads.
  * <ol>
  *   <li>Every thread has exactly one current context, returned by {@link #current()}. A thread with nothing bound has
  *       the {@link #empty()} context.
@@ -67,7 +66,8 @@ public final class CallContext {
 
     /** Returns the value stored under {@code key}, or null if this context has no value for it. */
     @Nullable
-    <T> T get(Key<T> key) {
+    public <T> T get(Key<T> key) {
+        Preconditions.checkNotNull(key, "key");
         int index = indexOf(key);
         if (index < 0) {
             return null;
@@ -78,7 +78,7 @@ public final class CallContext {
     }
 
     /** Returns a context with the same values as this one, except that {@code key} maps to {@code value}. */
-    <T> CallContext with(Key<T> key, T value) {
+    public <T> CallContext with(Key<T> key, T value) {
         Preconditions.checkNotNull(key, "key");
         Preconditions.checkNotNull(value, "value");
         int index = indexOf(key);
@@ -91,6 +91,55 @@ public final class CallContext {
             newEntries[entries.length] = new Entry<>(key, value);
         }
         return new CallContext(newEntries);
+    }
+
+    /** Returns a context with the same values as this one, except that it has no value for {@code key}. */
+    public CallContext without(Key<?> key) {
+        Preconditions.checkNotNull(key, "key");
+        int index = indexOf(key);
+        if (index < 0) {
+            return this;
+        }
+        if (entries.length == 1) {
+            return EMPTY;
+        }
+        Entry<?>[] newEntries = new Entry<?>[entries.length - 1];
+        System.arraycopy(entries, 0, newEntries, 0, index);
+        System.arraycopy(entries, index + 1, newEntries, index, entries.length - index - 1);
+        return new CallContext(newEntries);
+    }
+
+    /**
+     * Encodes the values stored in this context for each of {@code keys} onto an outbound request using {@code writer}.
+     * Keys not present in this context (or whose encoder returns {@code null}) are skipped.
+     */
+    public <R> void encodeToRequest(Iterable<? extends WireKey<?>> keys, R request, HeaderWriter<? super R> writer) {
+        Preconditions.checkNotNull(keys, "keys");
+        Preconditions.checkNotNull(request, "request");
+        Preconditions.checkNotNull(writer, "writer");
+        if (entries.length == 0) {
+            return;
+        }
+        for (WireKey<?> key : keys) {
+            key.encode(this, request, writer);
+        }
+    }
+
+    /**
+     * Returns a context derived from this one with any values decoded from {@code request} for each of {@code keys}
+     * using {@code reader}. Keys whose header is absent or whose decoder returns {@code null} leave this context's
+     * existing value for that key unchanged.
+     */
+    public <R> CallContext decodeFromRequest(
+            Iterable<? extends WireKey<?>> keys, R request, HeaderReader<? super R> reader) {
+        Preconditions.checkNotNull(keys, "keys");
+        Preconditions.checkNotNull(request, "request");
+        Preconditions.checkNotNull(reader, "reader");
+        CallContext updated = this;
+        for (WireKey<?> key : keys) {
+            updated = key.decode(updated, request, reader);
+        }
+        return updated;
     }
 
     /**
@@ -165,20 +214,21 @@ public final class CallContext {
 
     /**
      * Identifies a value in a {@link CallContext}. Keys have identity semantics: two keys created with the same name
-     * are different keys. Keep a key private to the code that owns its values, and expose methods that read and write
-     * those values instead.
+     * are different keys. Keep a key private to the code that owns its values, and expose typed methods that read and
+     * write those values instead (or expose a {@link WireKey} only so callers can opt into wire propagation).
      */
     @SuppressWarnings("UnusedTypeParameter") // T ties the key to the type of its values in get and with
-    static final class Key<T> {
+    public static sealed class Key<T> permits WireKey {
 
+        @Safe
         private final String name;
 
-        private Key(String name) {
+        private Key(@Safe String name) {
             this.name = name;
         }
 
         /** Creates a key. The name is used only for debugging, for example in {@link CallContext#toString()}. */
-        static <T> Key<T> create(@Safe String name) {
+        public static <T> Key<T> create(@Safe String name) {
             return new Key<>(Preconditions.checkNotNull(name, "name"));
         }
 
@@ -187,5 +237,112 @@ public final class CallContext {
         public String toString() {
             return name;
         }
+    }
+
+    /**
+     * A {@link Key} whose values can be propagated across RPC boundaries in a single HTTP header.
+     * <p>
+     * Wire propagation is opt-in per client and per server: RPC clients and servers receive the {@link WireKey}s they
+     * should propagate and call {@link CallContext#encodeToRequest} and {@link CallContext#decodeFromRequest}.
+     */
+    public static final class WireKey<T> extends Key<T> {
+
+        @Safe
+        private final String headerName;
+
+        private final HeaderEncoder<T> encoder;
+        private final HeaderDecoder<T> decoder;
+
+        private WireKey(
+                @Safe String name, @Safe String headerName, HeaderEncoder<T> encoder, HeaderDecoder<T> decoder) {
+            super(name);
+            this.headerName = headerName;
+            this.encoder = encoder;
+            this.decoder = decoder;
+        }
+
+        /**
+         * Creates a {@link WireKey} backed by {@code headerName}.
+         *
+         * @param name safe debugging name, used in {@link CallContext#toString()}
+         * @param headerName HTTP header name used on the wire
+         * @param encoder converts a value to its header representation, or returns {@code null} to omit the header
+         * @param decoder parses a header value, or returns {@code null} if the value is invalid or unrecognized
+         */
+        public static <T> WireKey<T> create(
+                @Safe String name, @Safe String headerName, HeaderEncoder<T> encoder, HeaderDecoder<T> decoder) {
+            Preconditions.checkNotNull(name, "name");
+            Preconditions.checkNotNull(headerName, "headerName");
+            Preconditions.checkArgument(!headerName.isBlank(), "headerName must not be blank");
+            Preconditions.checkNotNull(encoder, "encoder");
+            Preconditions.checkNotNull(decoder, "decoder");
+            return new WireKey<>(name, headerName, encoder, decoder);
+        }
+
+        /** Returns the HTTP header name used to propagate values for this key. */
+        @Safe
+        public String headerName() {
+            return headerName;
+        }
+
+        /** Encodes this key's value from {@code context} onto {@code request}, if present and non-null when encoded. */
+        public <R> void encode(CallContext context, R request, HeaderWriter<? super R> writer) {
+            Preconditions.checkNotNull(context, "context");
+            Preconditions.checkNotNull(request, "request");
+            Preconditions.checkNotNull(writer, "writer");
+            T value = context.get(this);
+            if (value == null) {
+                return;
+            }
+            String encoded = encoder.encode(value);
+            if (encoded != null) {
+                writer.setHeader(request, headerName, encoded);
+            }
+        }
+
+        /**
+         * Reads this key's header from {@code request} and returns {@code context} updated with the decoded value, or
+         * {@code context} unchanged if the header is absent or {@code decoder} returns {@code null}.
+         */
+        public <R> CallContext decode(CallContext context, R request, HeaderReader<? super R> reader) {
+            Preconditions.checkNotNull(context, "context");
+            Preconditions.checkNotNull(request, "request");
+            Preconditions.checkNotNull(reader, "reader");
+            String raw = reader.maybeFirstHeader(request, headerName);
+            if (raw == null) {
+                return context;
+            }
+            T parsed = decoder.decode(raw);
+            return parsed == null ? context : context.with(this, parsed);
+        }
+    }
+
+    /** Encodes a typed context value into an HTTP header value. */
+    @FunctionalInterface
+    public interface HeaderEncoder<T> {
+        /** Returns the header value to send, or {@code null} to omit the header. */
+        @Nullable
+        String encode(T value);
+    }
+
+    /** Decodes an HTTP header value into a typed context value. */
+    @FunctionalInterface
+    public interface HeaderDecoder<T> {
+        /** Returns the decoded value, or {@code null} if the header value is invalid or unrecognized. */
+        @Nullable
+        T decode(String headerValue);
+    }
+
+    /** Writes a header onto an outbound request object. */
+    @FunctionalInterface
+    public interface HeaderWriter<T> {
+        void setHeader(T request, String headerName, String headerValue);
+    }
+
+    /** Reads a header from an inbound request object. */
+    @FunctionalInterface
+    public interface HeaderReader<T> {
+        @Nullable
+        String maybeFirstHeader(T request, String headerName);
     }
 }

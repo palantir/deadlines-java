@@ -20,7 +20,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -303,5 +305,62 @@ class CallContextTest {
                         .isSameAs(request);
             }
         }
+    }
+
+    @Test
+    void without_removes_only_the_specified_key() {
+        CallContext both = CallContext.empty().with(NAME, "a").with(COUNT, 1);
+
+        CallContext onlyCount = both.without(NAME);
+        assertThat(onlyCount.get(NAME)).isNull();
+        assertThat(onlyCount.get(COUNT)).isEqualTo(1);
+        assertThat(both.get(NAME)).isEqualTo("a");
+
+        assertThat(onlyCount.without(COUNT)).isSameAs(CallContext.empty());
+        assertThat(onlyCount.without(NAME)).isSameAs(onlyCount);
+    }
+
+    @Test
+    void wire_key_encodes_and_decodes_round_trip() {
+        CallContext.WireKey<String> priority =
+                CallContext.WireKey.create("priority", "X-Request-Priority", value -> value, raw -> raw);
+        CallContext.WireKey<String> attribution =
+                CallContext.WireKey.create("attribution", "X-Attribution-Key", value -> value, raw -> raw);
+
+        CallContext outbound = CallContext.empty().with(priority, "high").with(attribution, "secret-cost-center");
+
+        Map<String, String> wireHeaders = new HashMap<>();
+        outbound.encodeToRequest(List.of(priority), wireHeaders, Map::put);
+
+        assertThat(wireHeaders)
+                .as("only opted-in wire keys are written to outbound headers")
+                .containsExactly(Map.entry("X-Request-Priority", "high"));
+
+        CallContext inbound =
+                CallContext.empty().decodeFromRequest(List.of(priority, attribution), wireHeaders, Map::get);
+        assertThat(inbound.get(priority)).isEqualTo("high");
+        assertThat(inbound.get(attribution)).isNull();
+    }
+
+    @Test
+    void wire_key_skips_null_encoded_and_unparseable_decoded_values() {
+        CallContext.WireKey<Integer> level = CallContext.WireKey.create(
+                "level", "X-Level", value -> value > 0 ? Integer.toString(value) : null, raw -> {
+                    try {
+                        return Integer.parseInt(raw);
+                    } catch (NumberFormatException e) {
+                        return null;
+                    }
+                });
+
+        Map<String, String> headers = new HashMap<>();
+        CallContext.empty().with(level, 0).encodeToRequest(List.of(level), headers, Map::put);
+        assertThat(headers).as("encoder returning null omits the header").isEmpty();
+
+        CallContext existing = CallContext.empty().with(level, 5);
+        CallContext decoded = existing.decodeFromRequest(List.of(level), Map.of("X-Level", "not-a-number"), Map::get);
+        assertThat(decoded.get(level))
+                .as("unparseable header leaves existing value unchanged")
+                .isEqualTo(5);
     }
 }
