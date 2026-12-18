@@ -94,7 +94,6 @@ public final class Deadlines {
     private static final long DIVERGENCE_TOLERANCE_NANOS =
             Duration.ofMillis(100).toNanos();
 
-    @SuppressWarnings("for-rollout:deprecation")
     private static final DeadlineMetrics metrics = DeadlineMetrics.of(SharedTaggedMetricRegistries.getSingleton());
 
     private static final CharMatcher decimalMatcher =
