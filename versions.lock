@@ -12,15 +12,15 @@ com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava (1 c
 
 com.google.j2objc:j2objc-annotations:3.1 (1 constraints: b809f1a0)
 
-com.palantir.safe-logging:logger:3.22.0 (4 constraints: 3531d818)
+com.palantir.safe-logging:logger:3.23.0 (4 constraints: 36315a19)
 
-com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
+com.palantir.safe-logging:logger-slf4j:3.23.0 (1 constraints: 330e9450)
 
-com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
+com.palantir.safe-logging:logger-spi:3.23.0 (2 constraints: 751eaeb0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (5 constraints: f54137d8)
+com.palantir.safe-logging:preconditions:3.23.0 (5 constraints: f641e8d8)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (8 constraints: 0271849a)
+com.palantir.safe-logging:safe-logging:3.23.0 (8 constraints: 0671619e)
 
 com.palantir.tracing:tracing:6.44.0 (1 constraints: 40055f3b)
 
